@@ -1,3 +1,5 @@
 ../.venv/
 ../backend/__pycache__/
 ../frontend/__pycache__/
+db.sqlite
+db/ocp_cogeneration.db
