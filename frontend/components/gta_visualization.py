@@ -13,6 +13,8 @@ import dash
 from dash import dcc, html, Input, Output
 from utils.styles import COLORS, card_style
 from utils.api_client import get
+import requests
+
 
 _SVG_STYLE_ATTRS = frozenset([
     'filter', 'clip-path', 'offset',
@@ -240,6 +242,7 @@ def _turbine_stage(x, y, label, color, pression, debit):
     ])
 
 
+
 # ─────────────────────────────────────────────────────────────────────────────
 #  MAIN SVG BUILDER
 # ─────────────────────────────────────────────────────────────────────────────
@@ -259,7 +262,7 @@ def _build_gta_svg(data: dict, gta_name: str) -> html.Div:
         sout_pression = round(float(last.get("sout_pression") or 0), 2)
         ext_debit     = round(float(last.get("ext_debit")     or 0), 1)
         ext_pression  = round(float(last.get("ext_pression")  or 0), 4)
-        energie       = round(float(last.get("energie_mwh")   or 0), 2)
+        puissance_mw  = round(float(last.get("puissance_mw")  or 0), 2)
         rendement     = round(float(last.get("rendement")     or 0), 2)
         bp_pression   = round(float(last.get("bp_pression")   or 0.9), 2)
         bp_debit      = round(float(last.get("bp_debit")      or 8.7), 1)
@@ -281,7 +284,7 @@ def _build_gta_svg(data: dict, gta_name: str) -> html.Div:
         level_pct     = round(float(last.get("level_pct")     or 78.1), 1)
     else:
         adm_debit = adm_temp = adm_pression = sout_debit = sout_pression = 0
-        ext_debit = ext_pression = energie = rendement = 0
+        ext_debit = ext_pression = puissance_mw = rendement = 0
         bp_pression = bp_debit = vib1 = vib2 = dd3 = 0
         oil_pression = oil_temp = cos_phi = 0
         p_active = p_reactive = tension = 0
@@ -290,7 +293,7 @@ def _build_gta_svg(data: dict, gta_name: str) -> html.Div:
 
     gta_col   = _GTA_COLORS.get(gta_name, "#1f6feb")
     rend_col  = _rend_color(rendement)
-    power_mw  = round(energie / 24, 2) if energie > 0 else 0
+    puissance_mw  = round(puissance_mw / 24, 2) if puissance_mw > 0 else 0
     statut    = "NORMAL" if rendement > 85 else "DÉGRADÉ"
     stat_col  = _GREEN   if rendement > 85 else _RED
 
@@ -341,7 +344,7 @@ def _build_gta_svg(data: dict, gta_name: str) -> html.Div:
     badges = [
         _rect(14, 54, 200, 50, rx="7", fill=_CARD, stroke=gta_col, strokeWidth="1.5"),
         _text(114, 68,  "PRODUCTION",       fill=_MUTED,  fontSize="9"),
-        _text(114, 88,  f"{energie} MWh",   fill=gta_col, fontSize="18",
+        _text(114, 88,  f"{puissance_mw} MWh",   fill=gta_col, fontSize="18",
               fontWeight="bold", filter="url(#glow)"),
         _rect(228, 54, 160, 50, rx="7", fill=_CARD, stroke=rend_col, strokeWidth="1.5"),
         _text(308, 68, "RENDEMENT",         fill=_MUTED,  fontSize="9"),
@@ -452,7 +455,7 @@ def _build_gta_svg(data: dict, gta_name: str) -> html.Div:
         ("POSIT. HP", f"{posit_hp}%",           _YELLOW,  410, 450),
         ("DÉBIT ADM.",f"{adm_debit} t/h",      _TEXT,    530, 450),
         ("COS Φ",     str(cos_phi),             _TEXT,    660, 450),
-        ("P active",  f"{power_mw} MW",         gta_col,  780, 450),
+        ("P active",  f"{puissance_mw} MW",         gta_col,  780, 450),
     ]:
         turb_metrics.append(_metric(tx, ty, lbl, val, col))
 
@@ -826,7 +829,7 @@ def layout_gta():
                 ]),
             ]
         ),
-
+        dcc.Interval(id="gta-live-interval", interval=1000, n_intervals=0),
         dcc.Store(id="gta-daily-data"),
     ])
 
@@ -835,27 +838,74 @@ def layout_gta():
 #  CALLBACKS
 # ─────────────────────────────────────────────────────────────────────────────
 
+import requests
+from dash import no_update
+
 def register_gta_callbacks(app):
 
     @app.callback(
         Output("gta-daily-data", "data"),
-        [Input("gta-selector", "value"), Input("main-tabs", "value")],
+        [Input("gta-selector", "value"), 
+         Input("gta-live-interval", "n_intervals"),
+         Input("main-tabs", "value")],
     )
-    def fetch_gta_data(gta, tab):
+    def fetch_gta_data(gta, n, tab):
         if tab != "tab-gta":
             return {}
-        return get(f"/data/daily/{gta}")
+            
+        # 1. Try Live API first
+        try:
+            # Ensure 'import requests' is at the top of your file!
+            resp = requests.get(f"http://host.docker.internal:8051/api/live/{gta}", timeout=1)
+            if resp.status_code == 200:
+                live_data = resp.json()
+                # Normalize format to ensure it always has a "data" key
+                if isinstance(live_data, list):
+                    live_data = {"data": live_data}
+                live_data["is_live"] = True
+                return live_data
+        except Exception:
+            pass # Live API is down, proceed to fallback
+            
+        # 2. Fallback to Historical Data
+        # IMPORTANT: Only fetch historical data on initial load (n=0) to avoid spamming the DB every second!
+        if n == 0 or n is None:
+            try:
+                hist_data = get(f"/data/daily/{gta}")
+                # Normalize format: if get() returns a list, wrap it in a dict
+                if isinstance(hist_data, list):
+                    hist_data = {"data": hist_data}
+                elif isinstance(hist_data, dict) and "data" not in hist_data:
+                    # If it's a dict but missing the "data" key, assume the values are the data
+                    # (Adjust this based on what your 'get' function actually returns)
+                    pass 
+                
+                if isinstance(hist_data, dict):
+                    hist_data["is_live"] = False
+                return hist_data
+            except Exception as e:
+                print(f"Error fetching historical data: {e}")
+                return {}
+                
+        # If interval fired and live API is down, return no_update to prevent DB spam
+        return no_update
 
     @app.callback(
         Output("gta-svg-container", "children"),
         [Input("gta-daily-data", "data"), Input("gta-selector", "value")],
     )
     def update_svg(data, gta):
-        if not data or "error" in data:
-            msg = data.get("error", "Chargement…") if data else "Chargement…"
-            return html.Div(msg, style={"color": COLORS["accent_red"],
-                                        "padding": "20px"})
-        return _build_gta_svg(data, gta)
+        if not data:
+            return html.Div("⏳ En attente de données...", style={"color": COLORS["text_muted"], "padding": "20px"})
+        
+        # Safe extraction: handle both dict and list formats
+        records = data.get("data", []) if isinstance(data, dict) else data
+        
+        if not records:
+            return html.Div("📭 Aucune donnée disponible.", style={"color": COLORS["accent_red"], "padding": "20px"})
+            
+        # Pass normalized data to the SVG builder
+        return _build_gta_svg({"data": records, "is_live": data.get("is_live", False)}, gta)
 
     @app.callback(
         [Output("gta-chart-debit",    "figure"),
@@ -867,40 +917,87 @@ def register_gta_callbacks(app):
         import plotly.graph_objects as go
         import pandas as pd
 
-        if not data or "error" in data:
+        if not data:
             return _empty_fig(), _empty_fig(), _empty_fig()
 
-        df = pd.DataFrame(data.get("data", []))
+        # Safe extraction
+        records = data.get("data", []) if isinstance(data, dict) else data
+        is_live = data.get("is_live", False) if isinstance(data, dict) else False
+
+        if not records:
+            return _empty_fig(), _empty_fig(), _empty_fig()
+
+        df = pd.DataFrame(records)
         if df.empty:
             return _empty_fig(), _empty_fig(), _empty_fig()
 
-        gta_name  = data.get("gta", "GTA")
+        gta_name  = data.get("gta", "GTA") if isinstance(data, dict) else "GTA"
         color_map = {"GTA1": COLORS["accent_blue"],
                      "GTA2": COLORS["accent_orange"],
                      "GTA3": COLORS["accent_green"]}
         color = color_map.get(gta_name, COLORS["accent_blue"])
-        x     = df.get("date", df.index)
         bg    = COLORS["bg_card"]
 
-        def _line_fig(col, c=color):
-            fig = go.Figure(go.Scatter(
-                x=x, y=df.get(col, []),
-                mode="lines",
-                line=dict(color=c, width=1.5),
-            ))
-            fig.update_layout(
-                template="plotly_dark",
-                paper_bgcolor=bg, plot_bgcolor=bg,
-                margin=dict(l=0, r=0, t=0, b=0),
+        if is_live:
+            # --- LIVE MODE: Show current values as Gauges ---
+            last_row = df.iloc[-1]
+            adm_debit = float(last_row.get("adm_debit", 0))
+            # Handle both 'energie_mwh' and 'puissance_mw' depending on your API
+            energie = float(last_row.get("puissance_mw", last_row.get("energie_mwh", 0))) 
+            rendement = float(last_row.get("rendement", 0))
+            
+            def _live_gauge(value, title, color, max_val=100):
+                fig = go.Figure(go.Indicator(
+                    mode="gauge+number",
+                    value=value,
+                    title={'text': f"<b>{title}</b>", 'font': {'size': 14, 'color': COLORS["text_muted"]}},
+                    number={'font': {'size': 24, 'color': color}},
+                    gauge={
+                        'axis': {'range': [0, max_val], 'tickcolor': COLORS["text_muted"]},
+                        'bar': {'color': color},
+                        'bgcolor': bg,
+                        'borderwidth': 2,
+                        'bordercolor': COLORS["border"],
+                    }
+                ))
+                fig.update_layout(
+                    template="plotly_dark", paper_bgcolor=bg, plot_bgcolor=bg,
+                    margin=dict(l=20, r=20, t=40, b=20), height=220,
+                )
+                return fig
+            
+            return (
+                _live_gauge(adm_debit, "Débit Admission (t/h)", color, max_val=250),
+                _live_gauge(energie, "Puissance (MW)", COLORS["accent_yellow"], max_val=50),
+                _live_gauge(rendement, "Rendement (%)", COLORS["accent_green"], max_val=50),
             )
-            return fig
+        else:
+            # --- HISTORICAL MODE: Show Line Charts ---
+            # Use 'date' if available, otherwise fallback to index
+            x = df["date"] if "date" in df.columns else df.index
+            
+            def _line_fig(col, y_title, c=color):
+                fig = go.Figure(go.Scatter(
+                    x=x, y=df[col], mode="lines",
+                    line=dict(color=c, width=2),
+                ))
+                fig.update_layout(
+                    template="plotly_dark", paper_bgcolor=bg, plot_bgcolor=bg,
+                    margin=dict(l=50, r=20, t=30, b=40), height=220,
+                    xaxis=dict(title="Date", showgrid=True, gridcolor=COLORS["border"]),
+                    yaxis=dict(title=y_title, showgrid=True, gridcolor=COLORS["border"]),
+                    showlegend=False
+                )
+                return fig
 
-        return (
-            _line_fig("adm_debit"),
-            _line_fig("energie_mwh"),
-            _line_fig("rendement", COLORS["accent_green"]),
-        )
+            # Fallback column names if 'energie_mwh' doesn't exist
+            energie_col = "puissance_mw" if "puissance_mw" in df.columns else "energie_mwh"
 
+            return (
+                _line_fig("adm_debit", "Débit (t/h)"),
+                _line_fig(energie_col, "Energie (MWh)"),
+                _line_fig("rendement", "Rendement (%)", COLORS["accent_green"]),
+            )
 
 def _empty_fig():
     import plotly.graph_objects as go
@@ -910,5 +1007,6 @@ def _empty_fig():
         paper_bgcolor=COLORS["bg_card"],
         plot_bgcolor=COLORS["bg_card"],
         margin=dict(l=0, r=0, t=0, b=0),
+        height=220,
     )
     return fig

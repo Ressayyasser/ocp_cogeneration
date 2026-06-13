@@ -34,3 +34,4 @@ services:
         condition: service_healthy
     environment:
       - API_BASE=http://backend:8000
+      

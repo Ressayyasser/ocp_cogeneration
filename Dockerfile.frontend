@@ -1,5 +1,5 @@
 FROM python:3.11-slim
 WORKDIR /app/frontend
-RUN pip install --no-cache-dir dash dash-bootstrap-components plotly requests pandas numpy shap dash-svg
+RUN pip install --no-cache-dir dash dash-bootstrap-components plotly requests pandas numpy shap dash-svg requests
 COPY frontend/ .
 CMD ["python", "app.py"]

@@ -25,9 +25,37 @@ def init_db():
         simulation_id TEXT,
         timestamp TEXT,
         gta_type TEXT,
-        debit_adm REAL, t_adm REAL, p_adm REAL,
-        debit_sout REAL, t_sout REAL, p_sout REAL,
-        energie_mwh REAL, rendement REAL,
+        
+        -- High Pressure (Admission)
+        adm_debit REAL, adm_temp REAL, adm_pression REAL,
+        
+        -- Medium Pressure (Soutirage)
+        sout_debit REAL, sout_pression REAL,
+        
+        -- External / Extraction
+        ext_debit REAL, ext_pression REAL,
+        
+        -- Low Pressure (Basse Pression)
+        bp_pression REAL, bp_debit REAL,
+        
+        -- Performance & Energy
+        puissance_mw REAL, rendement REAL,
+        
+        -- Mechanical & Vibrations
+        vitesse REAL, vib1 REAL, vib2 REAL, dd3 REAL,
+        
+        -- Lubrication Oil System
+        oil_pression REAL, oil_temp REAL,
+        
+        -- Electrical Parameters
+        cos_phi REAL, p_active REAL, p_reactive REAL, tension REAL,
+        
+        -- Actuators & Targets
+        posit_hp REAL, posit_bp REAL, vap_inlet REAL,
+        
+        -- Condenser Loop
+        cond_temp REAL, cond_eau REAL, level_pct REAL,
+        
         anomaly_flag INTEGER,
         FOREIGN KEY(simulation_id) REFERENCES simulations(simulation_id)
     );
